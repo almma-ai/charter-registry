@@ -211,3 +211,7 @@ python -m registry.cli validate --base <main-checkout> --head <pr-checkout> --au
 Code: Apache-2.0 ([LICENSE](LICENSE)). Registry data (entries, status, the published
 site and registry.json): CC BY 4.0 ([LICENSE-DATA](LICENSE-DATA)), credit "Charter Registry, Almma.AI".
 The specification it uses is CC BY 4.0: "Delegation Charter Specification, Lucas E. Wall, Almma.AI".
+
+## The hosted registry service
+
+The `service/` folder holds the open-source core of the hosted registry at charters.almma.ai: it validates charters, stores every version permanently and gives each one a registry ID and verify page. It is separate from the listing in this repository and does not read or change it. See [service/README.md](service/README.md).
