@@ -1,0 +1,34 @@
+name: service
+
+# Tests the hosted registry service (service/). It reads no secrets and writes nothing.
+on:
+  pull_request:
+    paths: ['service/**', '.github/workflows/service.yml']
+  push:
+    branches: [main]
+    paths: ['service/**', '.github/workflows/service.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: service/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Install PostgreSQL binaries
+        run: |
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y postgresql
+          fi
+      - run: npm run test:db

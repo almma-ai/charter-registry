@@ -3,3 +3,4 @@ __pycache__/
 site/
 *.pem
 .venv/
+node_modules/
