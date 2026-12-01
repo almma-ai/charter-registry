@@ -17,7 +17,10 @@ import yaml
 from census import attest
 from census.charter import load_schema, score_charter, validate as schema_errors
 
+from .assurance import NAME as OPINION_NAME, check_opinion, load_opinion
 from .entry import ENTRY_FILES, Entry, EntryError, check_product, load
+
+STATUS_FILE = "status/reviewed.yml"
 
 PAGES = "https://almma-ai.github.io/charter-registry"
 
@@ -60,26 +63,26 @@ def _maintainers(base: Path) -> set[str]:
 def check_status_change(base: Path, head: Path, author: str) -> list[str]:
     errs = []
     if author.lower() not in _maintainers(base):
-        return [f"status/verified.yml can only be changed by an Almma maintainer (MAINTAINERS); @{author} is not one."]
+        return [f"{STATUS_FILE} can only be changed by an Almma maintainer (MAINTAINERS); @{author} is not one."]
     def items(root):
-        p = root / "status" / "verified.yml"
+        p = root / STATUS_FILE
         if p.is_symlink():
-            raise EntryError("status/verified.yml is a symlink")
+            raise EntryError(f"{STATUS_FILE} is a symlink")
         return (yaml.safe_load(p.read_text(encoding="utf-8")) or []) if p.exists() else []
     try:
         old, new = items(base), items(head)
     except (EntryError, yaml.YAMLError) as e:
-        return [f"status/verified.yml: {e}"]
+        return [f"{STATUS_FILE}: {e}"]
     if not isinstance(new, list) or new[:len(old)] != old:
-        return ["status/verified.yml is append-only: add records at the end, never edit or remove one."]
+        return [f"{STATUS_FILE} is append-only: add records at the end, never edit or remove one."]
     for s in new[len(old):]:
         if not isinstance(s, dict):
-            errs.append("status/verified.yml: each record must be a mapping"); continue
+            errs.append(f"{STATUS_FILE}: each record must be a mapping"); continue
         missing = [k for k in ("product_slug", "charter_hash", "status", "date", "by") if not s.get(k)]
         if missing:
             errs.append(f"status record for {s.get('product_slug')!r} is missing {', '.join(missing)}")
-        if s.get("status") not in ("verified", "revoked"):
-            errs.append("status must be verified or revoked")
+        if s.get("status") not in ("reviewed", "withdrawn"):
+            errs.append("status must be reviewed (complete and well-formed; not assurance) or withdrawn")
         att = head / "entries" / str(s.get("product_slug")) / "attestation.json"
         if not att.is_file() or att.is_symlink():
             errs.append(f"no entry {s.get('product_slug')!r}")
@@ -131,6 +134,39 @@ def check_entry(slug: str, base: Path, head: Path, schema_path: str | None) -> t
     return e, score_charter(e.charter), errs
 
 
+def check_opinions(paths: list[str], added: list[str], head: Path) -> tuple[bool, list[str], list[str]]:
+    """Assurance opinions: append-only, one folder per entry, each checked against that entry's charter."""
+    lines, problems, all_ok = [], [], True
+    for p in paths:
+        parts = p.split("/")
+        if p not in added:
+            problems.append(f"`{p}`: opinions are append-only; publish a new file instead of changing or removing one.")
+            continue
+        if len(parts) != 3 or not OPINION_NAME.match(parts[2]):
+            problems.append(f"`{p}`: opinions go in `assurance/<product-slug>/<name>.json` (lowercase letters, digits, hyphens).")
+            continue
+        slug, name = parts[1], parts[2]
+        try:
+            e = load(head / "entries" / slug)
+            op = load_opinion(head / "assurance" / slug / name)
+        except EntryError as ex:
+            problems.append(f"`{p}`: {ex}")
+            continue
+        errs = check_opinion(op, e, e.charter_raw)
+        all_ok &= not errs
+        a = op.get("assurer") or {}
+        lines.append(f"### {'Passed' if not errs else 'Not yet'}: assurance opinion on `{slug}` by {a.get('name', '?')}")
+        lines += ["", f"Scope **{op.get('scope')}** · conclusion **{op.get('conclusion')}** · valid until {op.get('valid_until')} · "
+                  f"criteria {', '.join(map(str, op.get('criteria') or []))}",
+                  "", f"The registry checked the signature, the charter it names and that the assurer is neither the registry operator "
+                  f"nor the product's own site. It does not check who the assurer is or their accreditations "
+                  f"({', '.join(map(str, a.get('accreditations') or [])) or 'none claimed'}): readers judge those."]
+        if errs:
+            lines += ["", "**To fix before this can merge:**"] + [f"- {x}" for x in errs]
+        lines.append("")
+    return all_ok and not problems, lines, problems
+
+
 def from_pr_files(rows: list[dict]) -> tuple[list[str], list[str], list[str]]:
     """(added, modified, deleted) from GitHub's list of a pull request's files
     (GET /repos/{owner}/{repo}/pulls/{n}/files). Unlike comparing whole trees,
@@ -159,7 +195,8 @@ def run(base: Path, head: Path, author: str, schema_path: str | None = None,
 
     entry_paths = [p for p in changed if p.startswith("entries/")]
     status_paths = [p for p in changed if p.startswith("status/")]
-    other = [p for p in changed if p not in entry_paths and p not in status_paths]
+    opinion_paths = [p for p in changed if p.startswith("assurance/")]
+    other = [p for p in changed if p not in entry_paths and p not in status_paths and p not in opinion_paths]
 
     for p in deleted:
         if p.startswith("entries/"):
@@ -173,9 +210,20 @@ def run(base: Path, head: Path, author: str, schema_path: str | None = None,
         problems.append("A registration pull request may only change files in `entries/<product-slug>/`. "
                         "Also changed: " + ", ".join(f"`{p}`" for p in other[:10]))
     if status_paths:
-        if status_paths != ["status/verified.yml"]:
-            problems.append("only status/verified.yml may change under status/")
+        if status_paths != [STATUS_FILE]:
+            problems.append(f"only {STATUS_FILE} may change under status/")
         problems += check_status_change(base, head, author)
+
+    if opinion_paths:
+        if entry_paths or status_paths or other:
+            problems.append("An assurance pull request may only add files in `assurance/<product-slug>/`.")
+        ok_op, op_lines, op_problems = check_opinions(opinion_paths, added, head)
+        lines += op_lines
+        problems += op_problems
+        if not entry_paths and not status_paths:
+            if problems:
+                lines += ["### Pull request", ""] + [f"- {p}" for p in problems]
+            return ok_op and not problems, "\n".join(lines) + "\n"
 
     if not entry_paths and not status_paths:
         lines.append("No registry entries changed, so there is nothing to check. Code changes are reviewed by a maintainer.")

@@ -31,7 +31,9 @@ signed attestation format is published, and will be aligned with it.
 
 It shows that whoever holds the key stood behind this charter and this score,
 and that neither changed after signing. It does not show that the agent behaves
-as the charter says. That is what a review for "verified" status looks at.
+as the charter says. Neither does Almma.AI's completeness review. Whether the agent
+follows its charter is what an independent assurer's opinion addresses (README,
+"For assurers").
 
 ## Keys
 

@@ -1,5 +1,5 @@
 """
-Registry records, derived from git history and status/verified.yml.
+Registry records, derived from git history and status/reviewed.yml.
 
 Nothing here is written by a bot. The record of an entry is what git already
 holds: when its attestation was first merged (registered_at, entry number),
@@ -56,7 +56,7 @@ def last_change(repo: Path, slug: str) -> str | None:
 
 
 def load_status(repo: Path) -> list[dict]:
-    p = repo / "status" / "verified.yml"
+    p = repo / "status" / "reviewed.yml"
     if not p.exists():
         return []
     data = yaml.safe_load(p.read_text(encoding="utf-8")) or []
@@ -64,12 +64,14 @@ def load_status(repo: Path) -> list[dict]:
 
 
 def status_for(statuses: list[dict], slug: str, charter_hash: str) -> dict:
-    """Verified applies to the exact charter Almma reviewed. Any later change to the
-    charter returns the entry to self-declared until it is reviewed again."""
+    """A completeness review applies to the exact charter Almma reviewed. Any later
+    change returns the entry to self-declared until it is reviewed again. A review
+    is not assurance: assurance comes only from independent assurers' opinions
+    (registry/assurance.py), which Almma.AI cannot sign."""
     hit = None
     for s in statuses:
         if s.get("product_slug") == slug and s.get("charter_hash") == charter_hash:
             hit = s
-    if hit and hit.get("status") == "verified":
-        return {"status": "verified", "verified_at": str(hit.get("date")), "verified_by": hit.get("by")}
+    if hit and hit.get("status") == "reviewed":
+        return {"status": "reviewed", "reviewed_at": str(hit.get("date")), "reviewed_by": hit.get("by")}
     return {"status": "self-declared"}
