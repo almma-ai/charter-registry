@@ -1,0 +1,16 @@
+# Completeness reviews, set only by Almma.AI maintainers. Append-only: add a
+# record at the end; never edit or remove one.
+#
+# "reviewed" means Almma.AI checked that the exact charter_hash is complete and
+# well-formed against the Delegation Charter Specification. It is NOT
+# assurance: it says nothing about whether the agent follows the charter.
+# Assurance comes only from independent assurers, published under assurance/.
+# A later charter change returns the entry to self-declared.
+# "withdrawn" withdraws an earlier review of that hash.
+#
+# - product_slug: example
+#   charter_hash: sha256:...
+#   status: reviewed
+#   date: 2026-12-15
+#   by: Lucas E. Wall
+#   note: Complete and well-formed against spec v0.1.3.

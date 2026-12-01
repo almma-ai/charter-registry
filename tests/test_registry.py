@@ -20,6 +20,32 @@ SCHEMA = str(FIX / "charter-0.1.2.schema.json")
 CHARTER = json.loads((FIX / "estimate-intake.charter.json").read_text())
 
 
+def opinion(charter_raw: bytes, charter: dict, key=None, **over) -> dict:
+    """A signed charter-assurance/0 opinion, as an independent assurer would publish it."""
+    import base64
+    import hashlib
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    key = key or Ed25519PrivateKey.generate()
+    pub = base64.b64encode(key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+    op = {"format": "charter-assurance/0",
+          "charter": {"id": charter["id"], "version": charter["version"], "spec": charter["spec"],
+                      "hash": "sha256:" + hashlib.sha256(charter_raw).hexdigest()},
+          "assurer": {"name": "Example Assurance LLP", "url": "https://assurer.example",
+                      "accreditations": ["Example accreditation"], "public_key": "ed25519:" + pub},
+          "independence": {"conditions_met": True, "statement": "Not the owner, approver, vendor or registry operator."},
+          "scope": "design", "criteria": ["delegation-charter/0.1.2"], "conclusion": "no_exceptions",
+          "report_url": "https://assurer.example/r/1", "issued_at": "2026-12-01", "valid_until": "2099-12-31"}
+    for k, v in over.items():
+        if k == "assurer_url":
+            op["assurer"]["url"] = v
+        else:
+            op[k] = v
+    body = json.dumps(op, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    op["signature"] = "ed25519:" + base64.b64encode(key.sign(body)).decode()
+    return op
+
+
 def git(repo, *a):
     subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
                    check=True, capture_output=True)
@@ -187,18 +213,72 @@ class Registry(unittest.TestCase):
     def test_status_change_by_non_maintainer_is_refused(self):
         self.write_entry(self.base)
         h = self.head()
-        (h / "status" / "verified.yml").write_text(yaml.safe_dump([{"product_slug": "estimate-intake",
-            "charter_hash": "sha256:x", "status": "verified", "date": "2026-12-01", "by": "me"}]))
+        (h / "status" / "reviewed.yml").write_text(yaml.safe_dump([{"product_slug": "estimate-intake",
+            "charter_hash": "sha256:x", "status": "reviewed", "date": "2026-12-01", "by": "me"}]))
         self.assertRefused(h, "maintainer", author="founder")
         ok, md = self.check(h, author="Lucas-almma")
         self.assertTrue(ok, md)
 
     def test_status_is_append_only(self):
         self.write_entry(self.base)
-        rec = {"product_slug": "estimate-intake", "charter_hash": "sha256:x", "status": "verified", "date": "2026-12-01", "by": "L"}
-        (self.base / "status" / "verified.yml").write_text(yaml.safe_dump([rec]))
-        h = self.head(); (h / "status" / "verified.yml").write_text(yaml.safe_dump([dict(rec, by="someone else")]))
+        rec = {"product_slug": "estimate-intake", "charter_hash": "sha256:x", "status": "reviewed", "date": "2026-12-01", "by": "L"}
+        (self.base / "status" / "reviewed.yml").write_text(yaml.safe_dump([rec]))
+        h = self.head(); (h / "status" / "reviewed.yml").write_text(yaml.safe_dump([dict(rec, by="someone else")]))
         self.assertRefused(h, "append-only", author="Lucas-almma")
+
+
+class Assurance(unittest.TestCase):
+    def setUp(self):
+        self.r = Registry("test_new_entry_passes_and_comment_shows_score"); self.r.setUp()
+        self.d = self.r.write_entry(self.r.base)
+        self.raw = (self.d / "charter.json").read_bytes()
+
+    def add(self, op, name="assurer-example-2026.json"):
+        h = self.r.head()
+        (h / "assurance" / "estimate-intake").mkdir(parents=True, exist_ok=True)
+        (h / "assurance" / "estimate-intake" / name).write_text(json.dumps(op, indent=2))
+        return h
+
+    def test_independent_signed_opinion_passes(self):
+        ok, md = self.r.check(self.add(opinion(self.raw, CHARTER)), author="assurer")
+        self.assertTrue(ok, md)
+        self.assertIn("conclusion **no_exceptions**", md)
+        self.assertIn("does not check who the assurer is", md)
+
+    def test_registry_operator_cannot_be_the_assurer(self):
+        self.r.assertRefused(self.add(opinion(self.raw, CHARTER, assurer_url="https://assurance.almma.ai")), "registry operator", author="assurer")
+
+    def test_owner_site_cannot_be_the_assurer(self):
+        self.r.assertRefused(self.add(opinion(self.raw, CHARTER, assurer_url="https://audit.northwind.example")), "independent of the owner", author="assurer")
+
+    def test_tampered_or_mismatched_opinions_are_refused(self):
+        op = opinion(self.raw, CHARTER); op["conclusion"] = "exceptions_noted"
+        self.r.assertRefused(self.add(op), "signature does not verify", author="assurer")
+        other = opinion(self.raw + b" ", CHARTER)
+        self.r.assertRefused(self.add(other), "hash does not match", author="assurer")
+
+    def test_opinions_are_append_only(self):
+        (self.r.base / "assurance" / "estimate-intake").mkdir(parents=True)
+        (self.r.base / "assurance" / "estimate-intake" / "a.json").write_text(json.dumps(opinion(self.raw, CHARTER)))
+        h = self.r.head()
+        (h / "assurance" / "estimate-intake" / "a.json").write_text(json.dumps(opinion(self.raw, CHARTER, conclusion="adverse")))
+        self.r.assertRefused(h, "append-only", author="assurer")
+
+    def test_opinion_and_entry_change_cannot_mix(self):
+        h = self.add(opinion(self.raw, CHARTER)); (h / "entries" / "estimate-intake" / "notes.txt").write_text("x")
+        self.r.assertRefused(h, "may only add files in", author="assurer")
+
+
+class Spec013(unittest.TestCase):
+    def test_bound_v013_charter_registers(self):
+        r = Registry("test_new_entry_passes_and_comment_shows_score"); r.setUp()
+        c = copy.deepcopy(CHARTER); c["spec"] = "delegation-charter/0.1.3"
+        c["binding"] = {"agent_ref": "librechat:agent_estimate_intake", "method": "agent-config/1",
+                        "fingerprint": "sha256:" + "a" * 64, "attested_by": "platform",
+                        "attester": "https://chat.northwind.example", "computed_at": "2026-12-01T00:00:00Z"}
+        h = r.head(); r.write_entry(h, charter=c)
+        ok, md = run(r.base, h, "founder", str(FIX / "charter-0.1.3.schema.json"))
+        self.assertTrue(ok, md)
 
 
 class Site(unittest.TestCase):
@@ -207,26 +287,35 @@ class Site(unittest.TestCase):
         repo = t.base
         git(repo, "init", "-q", "-b", "main")
         t.write_entry(repo); git(repo, "add", "-A"); git(repo, "commit", "-qm", "register")
+        first_raw = (repo / "entries/estimate-intake/charter.json").read_bytes()
+        (repo / "assurance/estimate-intake").mkdir(parents=True)
+        (repo / "assurance/estimate-intake/old.json").write_text(json.dumps(opinion(first_raw, CHARTER)))
         c = copy.deepcopy(CHARTER); c["version"] = 4; c["escalation_recipient"].pop("backup")
         t.write_entry(repo, charter=c); git(repo, "add", "-A"); git(repo, "commit", "-qm", "update")
         h = attest.build((repo / "entries/estimate-intake/charter.json").read_bytes(), t.product, t.key)["charter_hash"]
-        (repo / "status" / "verified.yml").write_text(yaml.safe_dump([{"product_slug": "estimate-intake",
-            "charter_hash": h, "status": "verified", "date": "2026-12-02", "by": "Lucas E. Wall"}]))
-        git(repo, "add", "-A"); git(repo, "commit", "-qm", "verify")
+        (repo / "status" / "reviewed.yml").write_text(yaml.safe_dump([{"product_slug": "estimate-intake",
+            "charter_hash": h, "status": "reviewed", "date": "2026-12-02", "by": "Lucas E. Wall"}]))
+        (repo / "assurance/estimate-intake/new.json").write_text(json.dumps(
+            opinion((repo / "entries/estimate-intake/charter.json").read_bytes(), c)))
+        git(repo, "add", "-A"); git(repo, "commit", "-qm", "review and assurance")
         out = t.tmp / "site"
         recs = publish.build_site(repo, out)
         self.assertEqual(len(recs), 1)
         r = recs[0]
         self.assertEqual(r["entry_number"], "001")
         self.assertEqual([x["charter_score"] for x in r["history"]], [100, 96])
-        self.assertEqual(r["status"], "verified")
+        self.assertEqual(r["status"], "reviewed")
         for f in ["index.html", "registry.json", "badge/estimate-intake.svg",
                   "p/estimate-intake/index.html", "p/estimate-intake/charter.json"]:
             self.assertTrue((out / f).is_file(), f)
         self.assertEqual((out / "p/estimate-intake/charter.json").read_bytes(),
                          (repo / "entries/estimate-intake/charter.json").read_bytes())
         svg = (out / "badge/estimate-intake.svg").read_text()
-        self.assertIn("96 · verified", svg)
+        self.assertIn("96 · reviewed · assured", svg)
+        self.assertEqual(sorted(o["standing"] for o in r["assurance"]), ["current", "lapsed: the charter has changed since"])
+        page = (out / "p/estimate-intake/index.html").read_text()
+        self.assertIn("not assurance", page)
+        self.assertIn("Independent assurance", page)
         reg = json.loads((out / "registry.json").read_text())
         self.assertNotIn("contact", json.dumps(reg))
         self.assertNotIn("_charter_raw", json.dumps(reg))

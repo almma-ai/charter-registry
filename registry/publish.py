@@ -1,5 +1,5 @@
 """
-Build the public site from entries/, git history and status/verified.yml:
+Build the public site from entries/, assurance/, git history and status/reviewed.yml:
 
   site/index.html               one row per entry
   site/p/<slug>/index.html      per-pillar results, accountable person, history
@@ -19,6 +19,7 @@ from pathlib import Path
 
 from census.charter import score_charter
 
+from .assurance import opinions_for, signature_ok, standing
 from .entry import EntryError, load
 from .history import entry_history, last_change, load_status, status_for
 
@@ -62,10 +63,10 @@ def _text_width(s: str) -> int:
     return int(sum(3.5 if c in narrow else 9.5 if c in wide else 6.8 for c in s)) + 12
 
 
-def badge_svg(score: int, status: str) -> str:
-    left, right = "delegation charter", f"{score} · {status}"
+def badge_svg(score: int, status: str, assured: bool = False) -> str:
+    left, right = "delegation charter", f"{score} · {status}" + (" · assured" if assured else "")
     lw, rw = _text_width(left), _text_width(right)
-    color = "#1f6f43" if status == "verified" else "#555555"
+    color = "#1f6f43" if assured else "#555555"
     w = lw + rw
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="20" role="img" aria-label="{_e(left)}: {_e(right)}">
 <title>{_e(left)}: {_e(right)}</title>
@@ -87,6 +88,18 @@ def collect(repo: Path) -> list[dict]:
         hist = entry_history(repo, e.slug)
         scored = score_charter(e.charter)
         att = e.attestation
+        opinions = []
+        for name, op in opinions_for(repo, e.slug):
+            if not signature_ok(op):
+                continue
+            a = op.get("assurer") or {}
+            opinions.append({"file": name, "assurer": a.get("name"), "assurer_url": a.get("url"),
+                             "accreditations_claimed": a.get("accreditations") or [], "scope": op.get("scope"),
+                             "criteria": op.get("criteria"), "conclusion": op.get("conclusion"),
+                             "period": op.get("period"), "issued_at": op.get("issued_at"),
+                             "valid_until": op.get("valid_until"), "report_url": op.get("report_url"),
+                             "charter_version": (op.get("charter") or {}).get("version"),
+                             "standing": standing(op, att.get("charter_hash"))})
         records.append({
             "product_slug": e.slug,
             "product_name": e.product.get("product_name"),
@@ -106,6 +119,9 @@ def collect(repo: Path) -> list[dict]:
             "public_key": att.get("public_key"),
             "signed_at": att.get("signed_at"),
             "history": hist,
+            "binding": e.charter.get("binding"),
+            "assurance": opinions,
+            "assured": any(o["standing"] == "current" and o["conclusion"] == "no_exceptions" for o in opinions),
             "_charter_raw": e.charter_raw,
         })
     records.sort(key=lambda r: (r["registered_at"] or "9999", r["product_slug"]))
@@ -144,7 +160,8 @@ def index_html(records: list[dict]) -> str:
 {table}
 <h2>What the score means</h2>
 <p>Each charter follows the <a href="https://github.com/almma-ai/delegation-charter">Delegation Charter Specification</a> and is scored on its eight pillars, 0 to 100, with the same weights as the Agents Outrun Census: owner 20, escalation recipient 10, approval authority 15, never-do list 15, systems 10, inputs 5, escalation rules 15, constraints 10. A score says what is written down, not how the agent behaves.</p>
-<p><b>Self-declared</b> means the owner signed the charter and its score on their own machine, and this registry checked the signature and recomputed the score. <b>Verified</b> means Almma.AI also reviewed that exact charter; any later change returns it to self-declared until it is reviewed again.</p>
+<p><b>Self-declared</b> means the owner signed the charter and its score on their own machine, and this registry checked the signature and recomputed the score. <b>Reviewed</b> means Almma.AI also checked that exact charter for completeness. That is not assurance: it says nothing about whether the agent follows the charter. Any later change returns it to self-declared until it is reviewed again.</p>
+<p><b>Assured</b> means an independent assurer has signed an opinion with no exceptions on the current charter version. The specification bars the registry operator, the platform vendor, the owner, the approvers and anyone paid to write the charter from signing opinions, so Almma.AI never signs one here. The registry checks each opinion's signature and the charter it names; who the assurer is, and what accreditations they claim, are for the reader to judge. An opinion lapses when the charter changes or its end date passes.</p>
 <h2>Register yours</h2>
 <p>Run the check, open a pull request, appear here. The walkthrough is in the <a href="{REPO}#register-a-charter">README</a>; it takes under 30 minutes and no meeting.</p>"""
     return _page("Charter Registry", "Delegation charters · public record", body, 0)
@@ -161,16 +178,35 @@ def product_html(r: dict) -> str:
         f'<td class="n">{_e(h["charter_score"])}</td><td class="mono hide">{_e((h["charter_hash"] or "")[:23])}…</td></tr>'
         for h in reversed(r["history"]))
     ap = r["accountable_person"] or {}
-    verified = (f' · verified {_e(r.get("verified_at"))} by {_e(r.get("verified_by"))}' if r["status"] == "verified" else "")
+    reviewed = (f' · reviewed for completeness {_e(r.get("reviewed_at"))} by {_e(r.get("reviewed_by"))}, not assurance' if r["status"] == "reviewed" else "")
+    ops = "".join(
+        f'<tr><td>{_e(o["assurer"])}<div class="muted"><a href="{_e(o["assurer_url"])}" rel="nofollow">{_e(o["assurer_url"])}</a>'
+        f'{" · claims " + _e(", ".join(o["accreditations_claimed"])) if o["accreditations_claimed"] else ""}</div></td>'
+        f'<td>{_e(o["scope"])}{" " + _e(o["period"]["from"]) + " to " + _e(o["period"]["to"]) if o.get("period") else ""}</td>'
+        f'<td>{_e(o["conclusion"])}</td><td class="mono">v{_e(o["charter_version"])} · until {_e(o["valid_until"])}</td>'
+        f'<td class="{"pass" if o["standing"] == "current" else "muted"}">{_e(o["standing"])}</td>'
+        f'<td><a href="{_e(o["report_url"])}" rel="nofollow">report</a></td></tr>'
+        for o in r.get("assurance") or [])
+    assurance = (f'<table><thead><tr><th>Assurer (as claimed)</th><th>Scope</th><th>Conclusion</th><th>Charter</th><th>Standing</th><th></th></tr></thead><tbody>{ops}</tbody></table>'
+                 if ops else '<p class="muted">No independent assurance opinion yet. Assurers publish opinions under <code>assurance/</code> in this repository.</p>')
+    b = r.get("binding") or {}
+    binding = (f'<p>Bound to agent <code>{_e(b.get("agent_ref"))}</code> by fingerprint <code>{_e(b.get("fingerprint"))}</code> '
+               f'({_e(b.get("method"))}), attested by the <b>{_e(b.get("attested_by"))}</b>, {_e(b.get("attester"))}, at {_e(b.get("computed_at"))}. '
+               f'If the agent changes, the fingerprint no longer matches and this charter stops covering it.</p>'
+               if b else '<p class="muted">This charter is not bound to an agent fingerprint (optional from spec v0.1.3).</p>')
     body = f"""<section class="hero"><div class="num">{r["charter_score"]}<small>/100</small></div>
 <p class="lede">{_e(r["product_name"])} · {_e(r["organization"])}</p>
-<div class="kv"><span>entry <b>{r["entry_number"]}</b></span><span>status <b>{_e(r["status"])}</b>{verified}</span>
+<div class="kv"><span>entry <b>{r["entry_number"]}</b></span><span>status <b>{_e(r["status"])}</b>{reviewed}</span>
 <span>accountable <b>{_e(ap.get("name"))}</b>, {_e(ap.get("role"))}</span>
 <span>charter <b>{_e(r["charter_id"])} v{_e(r["charter_version"])}</b></span><span>spec <b>{_e(r["charter_spec"])}</b></span>
 <span>registered <b>{_e(r["registered_at"])}</b></span><span>updated <b>{_e(r["updated_at"])}</b></span></div></section>
 <p><a href="{_e(r["website"])}" rel="nofollow">{_e(r["website"])}</a> · <a href="charter.json">Read the charter</a> · <a href="{REPO}/tree/main/entries/{slug}">Source and signature</a></p>
 <h2>The eight pillars</h2>
 <div class="bars">{bars}</div>
+<h2>Independent assurance</h2>
+{assurance}
+<h2>Agent binding</h2>
+{binding}
 <h2>History · append-only</h2>
 <table><thead><tr><th>Recorded</th><th class="n">Charter</th><th class="n">Score</th><th class="hide">SHA-256</th></tr></thead><tbody>{hist}</tbody></table>
 <h2>Badge</h2>
@@ -194,7 +230,7 @@ def build_site(repo: Path, out: Path) -> list[dict]:
         d.mkdir(parents=True)
         (d / "index.html").write_text(product_html(r), encoding="utf-8")
         (d / "charter.json").write_bytes(r["_charter_raw"])
-        (out / "badge" / f"{r['product_slug']}.svg").write_text(badge_svg(r["charter_score"], r["status"]), encoding="utf-8")
+        (out / "badge" / f"{r['product_slug']}.svg").write_text(badge_svg(r["charter_score"], r["status"], r["assured"]), encoding="utf-8")
         public.append({k: v for k, v in r.items() if not k.startswith("_")})
     (out / "registry.json").write_text(json.dumps(
         {"license": "CC BY 4.0", "source": REPO, "entries": public}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

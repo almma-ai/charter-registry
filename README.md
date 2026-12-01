@@ -131,12 +131,39 @@ version's hash and score, and nothing is deleted or rewritten.
 - Anything outside your `entries/<slug>/` folder, any deleted file, symlinks, files over 256 KB.
 - Contact details, `visibility` other than `public`, or template text left in (`REPLACE`).
 
-## Self-declared and verified
+## Self-declared, reviewed and assured
 
-Every entry starts **self-declared**. That means you signed the charter and its score,
-and the registry checked the signature and recomputed the score. **Verified** is set only by
-Almma.AI after a review of that exact charter (`status/verified.yml`). If you change the
-charter afterward, the entry returns to self-declared until it is reviewed again.
+- **Self-declared.** Every entry starts here. You signed the charter and its score, and the
+  registry checked the signature and recomputed the score.
+- **Reviewed.** Almma.AI checked that exact charter for completeness against the specification
+  (`status/reviewed.yml`). This is not assurance: it says nothing about whether the agent follows the
+  charter. If you change the charter, the entry returns to self-declared until it is reviewed again.
+- **Assured.** An independent assurer signed an opinion with no exceptions on your current charter
+  version. The [specification](https://github.com/almma-ai/delegation-charter/blob/main/SPEC.md#assurance-opinions)
+  bars the registry operator (Almma.AI), the platform vendor, the owner, the approvers and anyone paid to write
+  the charter from signing opinions. An opinion lapses when the charter changes or its end date passes.
+
+## For assurers: publish an opinion
+
+An opinion is a `charter-assurance/0` JSON file ([schema](registry/schemas/charter-assurance-0.schema.json),
+[worked example](https://github.com/almma-ai/delegation-charter/blob/main/examples/estimate-intake.assurance.json)),
+signed with your Ed25519 key over the canonical JSON of every other field. Open a pull request that adds one file,
+`assurance/<product-slug>/<name>.json`. The check confirms:
+
+- the file matches the schema and your signature verifies;
+- it names the entry's current charter: ID, version and SHA-256 of `charter.json`, and the fingerprint if you covered one;
+- your URL is neither the registry operator's nor the product's own site.
+
+The registry does not check who you are or the accreditations you claim. It shows them as you state
+them, so readers can judge. Opinions are append-only: publish a new file rather than changing one.
+
+## Agent bindings
+
+From specification v0.1.3 a charter may carry a `binding`: a fingerprint of the agent's stored configuration,
+and who computed it (the platform, a third party or the owner). The entry page shows it. A binding is optional
+and does not change the Charter Score. For LibreChat deployments,
+[librechat-charter-diagnostic](https://github.com/almma-ai/librechat-charter-diagnostic) writes it into each
+draft charter and can recheck it later with `--check-bindings`.
 
 ## Where each field lives
 
@@ -145,7 +172,8 @@ charter afterward, the entry returns to self-declared until it is reviewed again
 | product_slug, product_name, organization, website | `product.yml` |
 | accountable_person (name, role) | `product.yml`, signed into `attestation.json` |
 | charter_version (spec), charter_hash, charter_score, pillar_results | `attestation.json`, recomputed by the check |
-| status (self-declared or verified) | `status/verified.yml`, set by Almma.AI only |
+| status (self-declared or reviewed) | `status/reviewed.yml`, set by Almma.AI only |
+| assurance opinions | `assurance/<slug>/*.json`, signed and published by independent assurers |
 | visibility | `product.yml`; always public here, since private work stays on your machine |
 | registered_at, updated_at, history | git history of the entry: first merge, last change, every attestation merged |
 | contact | not stored: the pull request author's GitHub account |
@@ -158,8 +186,10 @@ The whole registry is also at [registry.json](https://almma-ai.github.io/charter
   and block force pushes and deletions. The append-only history depends on this. Pages: source "GitHub Actions".
 - **Merging.** Merge an entry when the check passes and the names and website look legitimate. Use squash
   merges so each update is one commit in the history.
-- **Verifying.** Append a record to `status/verified.yml` with the exact `charter_hash` reviewed.
-  Only logins in `MAINTAINERS` may change it, and records are never edited or removed; append a `revoked` record instead.
+- **Reviewing.** Append a record to `status/reviewed.yml` with the exact `charter_hash` reviewed for completeness.
+  Only logins in `MAINTAINERS` may change it, and records are never edited or removed; append a `withdrawn` record instead.
+  Never sign or merge an assurance opinion from Almma.AI or anyone it pays: the check refuses the operator's URL, and the
+  rest is on the maintainers.
 - **Scoring changes.** The score comes from `census.charter.score_charter`, pinned in `requirements.txt`.
   Raising the pin to a census release with a new scorer id makes existing owners re-sign on their next update.
   Published pages always show the current scorer's result.
